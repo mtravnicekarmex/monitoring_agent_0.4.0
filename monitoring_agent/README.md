@@ -64,8 +64,11 @@ Audit existing agent-owned state without network access or state writes:
 py -3.14 run_monitoring_agent.py --audit-state
 ```
 
-The audit prints only versioned aggregate counts, retry invariants, inferred
-cycle transitions, serialized timing checks, and the latest heartbeat status.
+Audit contract version 2 prints only versioned aggregate counts, retry
+invariants, inferred cycle transitions, serialized timing checks, the latest
+heartbeat status, and sanitized diagnostics for the longest cycle and the
+largest interval. It distinguishes a long-running cycle from an unexplained
+between-cycle or wall-clock discontinuity without exposing raw timestamps.
 It never prints the `.env`, state path, bearer, observer instance, process ID,
 cycle/observation IDs, timestamps, endpoint payloads, or raw JSONL records.
 Because the current heartbeat file is an atomic latest-state snapshot, the
@@ -114,9 +117,9 @@ Build the reviewed explicit-allowlist ZIP without staging unrelated files:
 ```powershell
 .\.venv-production\Scripts\python.exe `
     scripts\build_monitoring_agent_bundle.py `
-    --version 0.5.0-test `
+    --version 0.5.1-test `
     --created-date 2026-08-05 `
-    --output artifacts\monitoring_agent\monitoring-agent-0.5.0-test.zip
+    --output artifacts\monitoring_agent\monitoring-agent-0.5.1-test.zip
 ```
 
 The builder uses deterministic ZIP metadata. It includes `.env.example` but

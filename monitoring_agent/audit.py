@@ -11,7 +11,7 @@ from .client import CONTRACT_VERSION
 from .settings import RuntimeSettings
 
 
-AUDIT_CONTRACT_VERSION = 1
+AUDIT_CONTRACT_VERSION = 2
 TIMING_TOLERANCE_SECONDS = 2.0
 TRANSPORT_STATUSES = {
     "connection_error",
@@ -73,6 +73,18 @@ class _CycleSummary:
 
 
 @dataclass(frozen=True)
+class _IntervalDiagnostic:
+    ending_cycle_index: int
+    interval_seconds: float
+    previous_cycle_duration_seconds: float
+    previous_cycle_outcome: str
+    expected_minimum_seconds: float
+    allowed_maximum_seconds: float
+    excess_beyond_allowed_seconds: float
+    classification: str
+
+
+@dataclass(frozen=True)
 class _HeartbeatSummary:
     observer_instance_id: str
     status: str
@@ -110,6 +122,14 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
     interval_total = 0.0
     interval_min: float | None = None
     interval_max: float | None = None
+    cycle_duration_total = 0.0
+    cycle_duration_min: float | None = None
+    cycle_duration_max: float | None = None
+    cycle_duration_beyond_budget_count = 0
+    longest_cycle_index: int | None = None
+    longest_cycle: _CycleSummary | None = None
+    longest_interval: _IntervalDiagnostic | None = None
+    largest_late_interval: _IntervalDiagnostic | None = None
     first_degraded_cycle_index: int | None = None
     first_recovery_cycle_index: int | None = None
     complete_cycle_count = 0
@@ -117,6 +137,7 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
     pending_cycle: list[_AuditObservation] = []
     previous_cycle: _CycleSummary | None = None
     last_cycle: _CycleSummary | None = None
+    configured_timeout_cycle_budget = _configured_timeout_cycle_budget(settings)
 
     try:
         handle = observations_path.open("r", encoding="utf-8")
@@ -164,6 +185,21 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
                 endpoint_sequence_mismatch_count += 1
 
             cycle = _summarize_cycle(pending_cycle)
+            cycle_duration_total += cycle.duration_seconds
+            cycle_duration_min = (
+                cycle.duration_seconds
+                if cycle_duration_min is None
+                else min(cycle_duration_min, cycle.duration_seconds)
+            )
+            if cycle_duration_max is None or cycle.duration_seconds > cycle_duration_max:
+                cycle_duration_max = cycle.duration_seconds
+                longest_cycle_index = complete_cycle_count
+                longest_cycle = cycle
+            if (
+                cycle.duration_seconds - TIMING_TOLERANCE_SECONDS
+                > configured_timeout_cycle_budget
+            ):
+                cycle_duration_beyond_budget_count += 1
             self_health_counts[cycle.self_health] += 1
             cycle_outcome_counts[cycle.outcome] += 1
             if len({item.transport_status for item in pending_cycle}) > 1:
@@ -197,6 +233,17 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
                     settings.poll_interval_seconds,
                     previous_cycle.duration_seconds,
                 )
+                interval_diagnostic = _build_interval_diagnostic(
+                    ending_cycle_index=complete_cycle_count,
+                    interval_seconds=interval,
+                    previous_cycle=previous_cycle,
+                    settings=settings,
+                )
+                if (
+                    longest_interval is None
+                    or interval > longest_interval.interval_seconds
+                ):
+                    longest_interval = interval_diagnostic
                 if interval + TIMING_TOLERANCE_SECONDS < expected_minimum:
                     early_start_count += 1
                 if (
@@ -204,6 +251,12 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
                     > expected_minimum + settings.poll_jitter_seconds
                 ):
                     late_beyond_jitter_count += 1
+                    if (
+                        largest_late_interval is None
+                        or interval_diagnostic.excess_beyond_allowed_seconds
+                        > largest_late_interval.excess_beyond_allowed_seconds
+                    ):
+                        largest_late_interval = interval_diagnostic
 
             previous_cycle = cycle
             last_cycle = cycle
@@ -231,8 +284,13 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
         "configuration": {
             "endpoint_count": len(settings.endpoint_keys),
             "max_attempts": settings.max_attempts,
+            "request_timeout_seconds": settings.timeout_seconds,
+            "retry_backoff_seconds": settings.retry_backoff_seconds,
             "poll_interval_seconds": settings.poll_interval_seconds,
             "poll_jitter_seconds": settings.poll_jitter_seconds,
+            "configured_timeout_cycle_budget_seconds": _rounded(
+                configured_timeout_cycle_budget
+            ),
         },
         "observations": {
             "total_count": total_observation_count,
@@ -275,6 +333,24 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
             "early_start_count": early_start_count,
             "late_beyond_jitter_count": late_beyond_jitter_count,
             "tolerance_seconds": TIMING_TOLERANCE_SECONDS,
+            "cycle_duration_count": complete_cycle_count,
+            "cycle_duration_min_seconds": _rounded(cycle_duration_min),
+            "cycle_duration_max_seconds": _rounded(cycle_duration_max),
+            "cycle_duration_average_seconds": _rounded(
+                cycle_duration_total / complete_cycle_count
+                if complete_cycle_count
+                else None
+            ),
+            "cycle_duration_beyond_configured_budget_count": (
+                cycle_duration_beyond_budget_count
+            ),
+            "longest_cycle": _serialize_longest_cycle(
+                cycle_index=longest_cycle_index,
+                cycle=longest_cycle,
+                configured_timeout_cycle_budget=configured_timeout_cycle_budget,
+            ),
+            "longest_interval": _serialize_interval(longest_interval),
+            "largest_late_interval": _serialize_interval(largest_late_interval),
         },
         "latest_heartbeat": {
             "status": heartbeat.status,
@@ -288,6 +364,95 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
             "heartbeat_transition_history_not_persisted",
             "process_identity_history_not_persisted",
         ],
+    }
+
+
+def _configured_timeout_cycle_budget(settings: RuntimeSettings) -> float:
+    retry_backoff_budget = sum(
+        settings.retry_backoff_seconds * (2**attempt_index)
+        for attempt_index in range(settings.max_attempts - 1)
+    )
+    per_endpoint_budget = (
+        settings.timeout_seconds * settings.max_attempts + retry_backoff_budget
+    )
+    return per_endpoint_budget * len(settings.endpoint_keys)
+
+
+def _build_interval_diagnostic(
+    *,
+    ending_cycle_index: int,
+    interval_seconds: float,
+    previous_cycle: _CycleSummary,
+    settings: RuntimeSettings,
+) -> _IntervalDiagnostic:
+    expected_minimum = max(
+        settings.poll_interval_seconds,
+        previous_cycle.duration_seconds,
+    )
+    allowed_maximum = (
+        expected_minimum
+        + settings.poll_jitter_seconds
+        + TIMING_TOLERANCE_SECONDS
+    )
+    if interval_seconds > allowed_maximum:
+        classification = "unexplained_between_cycles_or_clock_discontinuity"
+    elif previous_cycle.duration_seconds > settings.poll_interval_seconds:
+        classification = "long_running_previous_cycle"
+    else:
+        classification = "scheduled_interval"
+    return _IntervalDiagnostic(
+        ending_cycle_index=ending_cycle_index,
+        interval_seconds=interval_seconds,
+        previous_cycle_duration_seconds=previous_cycle.duration_seconds,
+        previous_cycle_outcome=previous_cycle.outcome,
+        expected_minimum_seconds=expected_minimum,
+        allowed_maximum_seconds=allowed_maximum,
+        excess_beyond_allowed_seconds=max(0.0, interval_seconds - allowed_maximum),
+        classification=classification,
+    )
+
+
+def _serialize_longest_cycle(
+    *,
+    cycle_index: int | None,
+    cycle: _CycleSummary | None,
+    configured_timeout_cycle_budget: float,
+) -> dict[str, object] | None:
+    if cycle_index is None or cycle is None:
+        return None
+    return {
+        "cycle_index": cycle_index,
+        "duration_seconds": _rounded(cycle.duration_seconds),
+        "outcome": cycle.outcome,
+        "configured_timeout_budget_seconds": _rounded(
+            configured_timeout_cycle_budget
+        ),
+        "excess_beyond_configured_budget_seconds": _rounded(
+            max(0.0, cycle.duration_seconds - configured_timeout_cycle_budget)
+        ),
+    }
+
+
+def _serialize_interval(
+    diagnostic: _IntervalDiagnostic | None,
+) -> dict[str, object] | None:
+    if diagnostic is None:
+        return None
+    return {
+        "ending_cycle_index": diagnostic.ending_cycle_index,
+        "interval_seconds": _rounded(diagnostic.interval_seconds),
+        "previous_cycle_duration_seconds": _rounded(
+            diagnostic.previous_cycle_duration_seconds
+        ),
+        "previous_cycle_outcome": diagnostic.previous_cycle_outcome,
+        "expected_minimum_seconds": _rounded(
+            diagnostic.expected_minimum_seconds
+        ),
+        "allowed_maximum_seconds": _rounded(diagnostic.allowed_maximum_seconds),
+        "excess_beyond_allowed_seconds": _rounded(
+            diagnostic.excess_beyond_allowed_seconds
+        ),
+        "classification": diagnostic.classification,
     }
 
 
