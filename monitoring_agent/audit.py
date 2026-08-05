@@ -12,7 +12,7 @@ from .settings import RuntimeSettings
 from .store import LIFECYCLE_CONTRACT_VERSION, LIFECYCLE_EVENT_REASONS
 
 
-AUDIT_CONTRACT_VERSION = 3
+AUDIT_CONTRACT_VERSION = 4
 TIMING_TOLERANCE_SECONDS = 2.0
 TRANSPORT_STATUSES = {
     "connection_error",
@@ -106,6 +106,15 @@ class _IntervalDiagnostic:
 
 
 @dataclass(frozen=True)
+class _CrossRunIntervalDiagnostic:
+    ending_cycle_index: int
+    interval_seconds: float
+    previous_cycle_duration_seconds: float
+    previous_cycle_outcome: str
+    classification: str
+
+
+@dataclass(frozen=True)
 class _HeartbeatSummary:
     observer_instance_id: str
     run_id: str
@@ -162,6 +171,11 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
     interval_total = 0.0
     interval_min: float | None = None
     interval_max: float | None = None
+    cross_run_interval_count = 0
+    cross_run_interval_total = 0.0
+    cross_run_interval_min: float | None = None
+    cross_run_interval_max: float | None = None
+    cross_run_overlap_count = 0
     cycle_duration_total = 0.0
     cycle_duration_min: float | None = None
     cycle_duration_max: float | None = None
@@ -170,6 +184,7 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
     longest_cycle: _CycleSummary | None = None
     longest_interval: _IntervalDiagnostic | None = None
     largest_late_interval: _IntervalDiagnostic | None = None
+    longest_cross_run_interval: _CrossRunIntervalDiagnostic | None = None
     first_degraded_cycle_index: int | None = None
     first_recovery_cycle_index: int | None = None
     complete_cycle_count = 0
@@ -274,8 +289,6 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
                 first_degraded_cycle_index = complete_cycle_count
 
             if previous_cycle is not None:
-                if cycle.run_id != previous_cycle.run_id:
-                    process_run_transition_count += 1
                 transition = f"{previous_cycle.self_health}_to_{cycle.self_health}"
                 transition_counts[transition] += 1
                 if (
@@ -285,45 +298,79 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
                 ):
                     first_recovery_cycle_index = complete_cycle_count
 
-                interval = (cycle.started_at - previous_cycle.started_at).total_seconds()
-                interval_count += 1
-                interval_total += interval
-                interval_min = (
-                    interval if interval_min is None else min(interval_min, interval)
-                )
-                interval_max = (
-                    interval if interval_max is None else max(interval_max, interval)
-                )
-                if cycle.started_at < previous_cycle.finished_at:
-                    overlap_count += 1
-                expected_minimum = max(
-                    settings.poll_interval_seconds,
-                    previous_cycle.duration_seconds,
-                )
-                interval_diagnostic = _build_interval_diagnostic(
-                    ending_cycle_index=complete_cycle_count,
-                    interval_seconds=interval,
-                    previous_cycle=previous_cycle,
-                    settings=settings,
-                )
-                if (
-                    longest_interval is None
-                    or interval > longest_interval.interval_seconds
-                ):
-                    longest_interval = interval_diagnostic
-                if interval + TIMING_TOLERANCE_SECONDS < expected_minimum:
-                    early_start_count += 1
-                if (
-                    interval - TIMING_TOLERANCE_SECONDS
-                    > expected_minimum + settings.poll_jitter_seconds
-                ):
-                    late_beyond_jitter_count += 1
+                interval = (
+                    cycle.started_at - previous_cycle.started_at
+                ).total_seconds()
+                if cycle.run_id != previous_cycle.run_id:
+                    process_run_transition_count += 1
+                    cross_run_interval_count += 1
+                    cross_run_interval_total += interval
+                    cross_run_interval_min = (
+                        interval
+                        if cross_run_interval_min is None
+                        else min(cross_run_interval_min, interval)
+                    )
+                    cross_run_interval_max = (
+                        interval
+                        if cross_run_interval_max is None
+                        else max(cross_run_interval_max, interval)
+                    )
+                    if cycle.started_at < previous_cycle.finished_at:
+                        cross_run_overlap_count += 1
+                    cross_run_diagnostic = _build_cross_run_interval_diagnostic(
+                        ending_cycle_index=complete_cycle_count,
+                        interval_seconds=interval,
+                        previous_cycle=previous_cycle,
+                    )
                     if (
-                        largest_late_interval is None
-                        or interval_diagnostic.excess_beyond_allowed_seconds
-                        > largest_late_interval.excess_beyond_allowed_seconds
+                        longest_cross_run_interval is None
+                        or interval
+                        > longest_cross_run_interval.interval_seconds
                     ):
-                        largest_late_interval = interval_diagnostic
+                        longest_cross_run_interval = cross_run_diagnostic
+                else:
+                    interval_count += 1
+                    interval_total += interval
+                    interval_min = (
+                        interval
+                        if interval_min is None
+                        else min(interval_min, interval)
+                    )
+                    interval_max = (
+                        interval
+                        if interval_max is None
+                        else max(interval_max, interval)
+                    )
+                    if cycle.started_at < previous_cycle.finished_at:
+                        overlap_count += 1
+                    expected_minimum = max(
+                        settings.poll_interval_seconds,
+                        previous_cycle.duration_seconds,
+                    )
+                    interval_diagnostic = _build_interval_diagnostic(
+                        ending_cycle_index=complete_cycle_count,
+                        interval_seconds=interval,
+                        previous_cycle=previous_cycle,
+                        settings=settings,
+                    )
+                    if (
+                        longest_interval is None
+                        or interval > longest_interval.interval_seconds
+                    ):
+                        longest_interval = interval_diagnostic
+                    if interval + TIMING_TOLERANCE_SECONDS < expected_minimum:
+                        early_start_count += 1
+                    if (
+                        interval - TIMING_TOLERANCE_SECONDS
+                        > expected_minimum + settings.poll_jitter_seconds
+                    ):
+                        late_beyond_jitter_count += 1
+                        if (
+                            largest_late_interval is None
+                            or interval_diagnostic.excess_beyond_allowed_seconds
+                            > largest_late_interval.excess_beyond_allowed_seconds
+                        ):
+                            largest_late_interval = interval_diagnostic
 
             previous_cycle = cycle
             last_cycle = cycle
@@ -435,6 +482,18 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
             "overlap_count": overlap_count,
             "early_start_count": early_start_count,
             "late_beyond_jitter_count": late_beyond_jitter_count,
+            "cross_run_interval_count": cross_run_interval_count,
+            "cross_run_interval_min_seconds": _rounded(cross_run_interval_min),
+            "cross_run_interval_max_seconds": _rounded(cross_run_interval_max),
+            "cross_run_interval_average_seconds": _rounded(
+                cross_run_interval_total / cross_run_interval_count
+                if cross_run_interval_count
+                else None
+            ),
+            "cross_run_overlap_count": cross_run_overlap_count,
+            "longest_cross_run_interval": _serialize_cross_run_interval(
+                longest_cross_run_interval
+            ),
             "tolerance_seconds": TIMING_TOLERANCE_SECONDS,
             "cycle_duration_count": complete_cycle_count,
             "cycle_duration_min_seconds": _rounded(cycle_duration_min),
@@ -518,6 +577,21 @@ def _build_interval_diagnostic(
     )
 
 
+def _build_cross_run_interval_diagnostic(
+    *,
+    ending_cycle_index: int,
+    interval_seconds: float,
+    previous_cycle: _CycleSummary,
+) -> _CrossRunIntervalDiagnostic:
+    return _CrossRunIntervalDiagnostic(
+        ending_cycle_index=ending_cycle_index,
+        interval_seconds=interval_seconds,
+        previous_cycle_duration_seconds=previous_cycle.duration_seconds,
+        previous_cycle_outcome=previous_cycle.outcome,
+        classification="process_run_transition",
+    )
+
+
 def _serialize_longest_cycle(
     *,
     cycle_index: int | None,
@@ -536,6 +610,22 @@ def _serialize_longest_cycle(
         "excess_beyond_configured_budget_seconds": _rounded(
             max(0.0, cycle.duration_seconds - configured_timeout_cycle_budget)
         ),
+    }
+
+
+def _serialize_cross_run_interval(
+    diagnostic: _CrossRunIntervalDiagnostic | None,
+) -> dict[str, object] | None:
+    if diagnostic is None:
+        return None
+    return {
+        "ending_cycle_index": diagnostic.ending_cycle_index,
+        "interval_seconds": _rounded(diagnostic.interval_seconds),
+        "previous_cycle_duration_seconds": _rounded(
+            diagnostic.previous_cycle_duration_seconds
+        ),
+        "previous_cycle_outcome": diagnostic.previous_cycle_outcome,
+        "classification": diagnostic.classification,
     }
 
 

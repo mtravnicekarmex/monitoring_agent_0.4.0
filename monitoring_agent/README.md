@@ -34,9 +34,10 @@ startup registration.
 3. Copy `.env.example` to `.env`.
 4. Edit `.env` locally and replace the private base URL and bearer placeholder.
 5. Keep `MONITORING_AGENT_MODE=test`.
-6. Use a new empty state directory outside the extracted code directory.
-   Observation contract 2 and lifecycle history must not be appended to a
-   state directory created by an older bundle.
+6. Use a state directory outside the extracted code directory. A new empty
+   directory is mandatory when migrating from a pre-0.6 bundle; an existing
+   observation-contract-2/lifecycle-contract-1 state from `0.6.0-test` is
+   compatible with `0.6.1-test` and should be retained for continuity.
 
 Validate without network access or state writes:
 
@@ -68,13 +69,16 @@ Audit existing agent-owned state without network access or state writes:
 py -3.14 run_monitoring_agent.py --audit-state
 ```
 
-Audit contract version 3 prints only versioned aggregate counts, retry
+Audit contract version 4 prints only versioned aggregate counts, retry
 invariants, inferred cycle transitions, serialized timing checks, the latest
 heartbeat status, and sanitized diagnostics for the longest cycle and the
 largest interval. It distinguishes a long-running cycle from an unexplained
-between-cycle or wall-clock discontinuity. It also reports aggregate process
-starts, clean and unclean restart transitions, abandoned runs, incomplete
-cycles, and lifecycle consistency without exposing raw timestamps or IDs.
+between-cycle or wall-clock discontinuity within one process run. Intervals
+that cross a `run_id` boundary are reported separately as `cross_run_*`
+diagnostics and never affect scheduled interval, early-start, late-start, or
+overlap findings. It also reports aggregate process starts, clean and unclean
+restart transitions, abandoned runs, incomplete cycles, and lifecycle
+consistency without exposing raw timestamps or IDs.
 It never prints the `.env`, state path, bearer, observer instance, process ID,
 cycle/observation IDs, timestamps, endpoint payloads, or raw JSONL records.
 Each process creates a new random `run_id`. Observation contract 2 records the
@@ -147,9 +151,9 @@ Build the reviewed explicit-allowlist ZIP without staging unrelated files:
 ```powershell
 .\.venv-production\Scripts\python.exe `
     scripts\build_monitoring_agent_bundle.py `
-    --version 0.6.0-test `
+    --version 0.6.1-test `
     --created-date 2026-08-05 `
-    --output artifacts\monitoring_agent\monitoring-agent-0.6.0-test.zip
+    --output artifacts\monitoring_agent\monitoring-agent-0.6.1-test.zip
 ```
 
 The builder uses deterministic ZIP metadata. It includes `.env.example` but
