@@ -1,8 +1,8 @@
 {
   "authentication": "local-dotenv-bearer-to-digest-verified-facade",
   "bundle_name": "monitoring-agent",
-  "bundle_version": "0.4.0-test",
-  "created_date": "2026-08-04",
+  "bundle_version": "0.4.1-test",
+  "created_date": "2026-08-05",
   "files": [
     {
       "path": ".env.example",
@@ -11,8 +11,8 @@
     },
     {
       "path": ".gitignore",
-      "sha256": "8f3014f24301c358a02b8a61611a7ff585deeaf1fc65e104a927bf4ef49b73a9",
-      "size": 88
+      "sha256": "e4924a6e050e0769863bab798e453493383ceeb636727ca2210cf24d70c45470",
+      "size": 95
     },
     {
       "path": "run_monitoring_agent.py",
@@ -41,8 +41,8 @@
     },
     {
       "path": "monitoring_agent/README.md",
-      "sha256": "50e54b71a8129d2fd9afb5cbc1fd11beef1fd0b2b1d2802c854abfa3c5e11b35",
-      "size": 4302
+      "sha256": "19fd5d170ebd44f549eb58662e2625ccd5fe2b640e74bce54a075615edb0c37f",
+      "size": 4324
     },
     {
       "path": "monitoring_agent/settings.py",

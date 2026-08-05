@@ -13,7 +13,7 @@ The remote project contains:
 - the `monitoring_agent/` standard-library package;
 - `.env.example`, the complete non-secret configuration template;
 - `.gitignore`, which excludes the real `.env`, PyCharm state, Python caches,
-  and local agent state;
+  virtual environments, and local agent state;
 - bundle manifests for offline integrity verification.
 
 The real `.env` exists only on the supervision workstation. It contains all
@@ -100,9 +100,9 @@ Build the reviewed explicit-allowlist ZIP without staging unrelated files:
 ```powershell
 .\.venv-production\Scripts\python.exe `
     scripts\build_monitoring_agent_bundle.py `
-    --version 0.4.0-test `
-    --created-date 2026-08-04 `
-    --output artifacts\monitoring_agent\monitoring-agent-0.4.0-test.zip
+    --version 0.4.1-test `
+    --created-date 2026-08-05 `
+    --output artifacts\monitoring_agent\monitoring-agent-0.4.1-test.zip
 ```
 
 The builder uses deterministic ZIP metadata. It includes `.env.example` but
