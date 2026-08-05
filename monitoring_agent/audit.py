@@ -9,9 +9,10 @@ from typing import Any
 
 from .client import CONTRACT_VERSION
 from .settings import RuntimeSettings
+from .store import LIFECYCLE_CONTRACT_VERSION, LIFECYCLE_EVENT_REASONS
 
 
-AUDIT_CONTRACT_VERSION = 2
+AUDIT_CONTRACT_VERSION = 3
 TIMING_TOLERANCE_SECONDS = 2.0
 TRANSPORT_STATUSES = {
     "connection_error",
@@ -25,6 +26,9 @@ NON_RETRYABLE_FAILURE_STATUSES = {"http_error", "schema_error"}
 OBSERVATION_KEYS = {
     "observation_id",
     "observer_instance_id",
+    "run_id",
+    "cycle_id",
+    "cycle_sequence",
     "endpoint_key",
     "poll_started_at",
     "poll_finished_at",
@@ -37,6 +41,7 @@ OBSERVATION_KEYS = {
 }
 HEARTBEAT_KEYS = {
     "observer_instance_id",
+    "run_id",
     "recorded_at",
     "process_id",
     "status",
@@ -45,6 +50,16 @@ HEARTBEAT_KEYS = {
     "cycle_finished_at",
     "observation_count",
     "transport_failure_count",
+}
+LIFECYCLE_KEYS = {
+    "lifecycle_contract_version",
+    "event_id",
+    "observer_instance_id",
+    "run_id",
+    "process_id",
+    "event",
+    "reason",
+    "recorded_at",
 }
 
 
@@ -55,6 +70,9 @@ class StateAuditError(ValueError):
 @dataclass(frozen=True)
 class _AuditObservation:
     observer_instance_id: str
+    run_id: str
+    cycle_id: str
+    cycle_sequence: int
     endpoint_key: str
     poll_started_at: datetime
     poll_finished_at: datetime
@@ -64,6 +82,9 @@ class _AuditObservation:
 
 @dataclass(frozen=True)
 class _CycleSummary:
+    run_id: str
+    cycle_id: str
+    cycle_sequence: int
     started_at: datetime
     finished_at: datetime
     duration_seconds: float
@@ -87,6 +108,8 @@ class _IntervalDiagnostic:
 @dataclass(frozen=True)
 class _HeartbeatSummary:
     observer_instance_id: str
+    run_id: str
+    cycle_id: str
     status: str
     cycle_started_at: datetime
     cycle_finished_at: datetime | None
@@ -95,9 +118,21 @@ class _HeartbeatSummary:
     process_id_present: bool
 
 
+@dataclass(frozen=True)
+class _LifecycleRecord:
+    event_id: str
+    observer_instance_id: str
+    run_id: str
+    process_id: int
+    event: str
+    reason: str
+    recorded_at: datetime
+
+
 def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
     observations_path = settings.state_dir / "observations.jsonl"
     heartbeat_path = settings.state_dir / "observer_heartbeat.json"
+    lifecycle_path = settings.state_dir / "observer_lifecycle.jsonl"
     if not observations_path.is_file():
         raise StateAuditError("observations file is unavailable")
 
@@ -107,6 +142,7 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
     cycle_outcome_counts: Counter[str] = Counter()
     transition_counts: Counter[str] = Counter()
     instance_ids: set[str] = set()
+    observation_run_ids: set[str] = set()
 
     total_observation_count = 0
     attempt_over_limit_count = 0
@@ -114,6 +150,10 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
     non_retryable_retried_count = 0
     success_after_retry_count = 0
     endpoint_sequence_mismatch_count = 0
+    cycle_sequence_mismatch_count = 0
+    incomplete_cycle_count = 0
+    incomplete_observation_count = 0
+    process_run_transition_count = 0
     mixed_transport_status_cycle_count = 0
     overlap_count = 0
     early_start_count = 0
@@ -135,6 +175,7 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
     complete_cycle_count = 0
     max_attempt_count = 0
     pending_cycle: list[_AuditObservation] = []
+    last_cycle_sequence_by_run: dict[str, int] = {}
     previous_cycle: _CycleSummary | None = None
     last_cycle: _CycleSummary | None = None
     configured_timeout_cycle_budget = _configured_timeout_cycle_budget(settings)
@@ -155,6 +196,7 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
             transport_status_counts[observation.transport_status] += 1
             attempt_count_counts[observation.attempt_count] += 1
             instance_ids.add(observation.observer_instance_id)
+            observation_run_ids.add(observation.run_id)
             max_attempt_count = max(max_attempt_count, observation.attempt_count)
 
             if observation.attempt_count > settings.max_attempts:
@@ -175,6 +217,27 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
             ):
                 success_after_retry_count += 1
 
+            if pending_cycle and (
+                observation.run_id != pending_cycle[0].run_id
+                or observation.cycle_id != pending_cycle[0].cycle_id
+            ):
+                incomplete_cycle_count += 1
+                incomplete_observation_count += len(pending_cycle)
+                pending_cycle = []
+
+            if not pending_cycle:
+                previous_sequence = last_cycle_sequence_by_run.get(
+                    observation.run_id
+                )
+                expected_sequence = (
+                    1 if previous_sequence is None else previous_sequence + 1
+                )
+                if observation.cycle_sequence != expected_sequence:
+                    cycle_sequence_mismatch_count += 1
+                last_cycle_sequence_by_run[observation.run_id] = (
+                    observation.cycle_sequence
+                )
+
             pending_cycle.append(observation)
             if len(pending_cycle) < len(settings.endpoint_keys):
                 continue
@@ -183,6 +246,8 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
             actual_endpoint_keys = tuple(item.endpoint_key for item in pending_cycle)
             if actual_endpoint_keys != settings.endpoint_keys:
                 endpoint_sequence_mismatch_count += 1
+            if len({item.cycle_sequence for item in pending_cycle}) != 1:
+                cycle_sequence_mismatch_count += 1
 
             cycle = _summarize_cycle(pending_cycle)
             cycle_duration_total += cycle.duration_seconds
@@ -209,6 +274,8 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
                 first_degraded_cycle_index = complete_cycle_count
 
             if previous_cycle is not None:
+                if cycle.run_id != previous_cycle.run_id:
+                    process_run_transition_count += 1
                 transition = f"{previous_cycle.self_health}_to_{cycle.self_health}"
                 transition_counts[transition] += 1
                 if (
@@ -262,13 +329,40 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
             last_cycle = cycle
             pending_cycle = []
 
+    trailing_observation_count = len(pending_cycle)
     heartbeat = _read_heartbeat(heartbeat_path)
+    in_progress_cycle_count = 0
+    in_progress_observation_count = 0
+    trailing_cycle_classification: str | None = None
+    if pending_cycle:
+        if (
+            heartbeat.status == "polling"
+            and heartbeat.run_id == pending_cycle[0].run_id
+            and heartbeat.cycle_id == pending_cycle[0].cycle_id
+        ):
+            in_progress_cycle_count = 1
+            in_progress_observation_count = len(pending_cycle)
+            trailing_cycle_classification = "current_polling_cycle"
+        else:
+            incomplete_cycle_count += 1
+            incomplete_observation_count += len(pending_cycle)
+            trailing_cycle_classification = "incomplete_or_snapshot_race"
+    lifecycle_records = _read_lifecycle(lifecycle_path)
+    lifecycle_audit = _summarize_lifecycle(
+        lifecycle_records=lifecycle_records,
+        observation_run_ids=observation_run_ids,
+        observation_instance_ids=instance_ids,
+        current_run_id=heartbeat.run_id,
+    )
     heartbeat_instance_matches = (
         heartbeat.observer_instance_id in instance_ids if instance_ids else None
     )
     heartbeat_matches_last_cycle: bool | None = None
     if heartbeat.status != "polling" and last_cycle is not None:
         heartbeat_matches_last_cycle = (
+            heartbeat.run_id == last_cycle.run_id
+            and heartbeat.cycle_id == last_cycle.cycle_id
+            and
             heartbeat.cycle_started_at <= last_cycle.started_at
             and heartbeat.cycle_finished_at is not None
             and heartbeat.cycle_finished_at >= last_cycle.finished_at
@@ -295,8 +389,14 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
         "observations": {
             "total_count": total_observation_count,
             "complete_cycle_count": complete_cycle_count,
-            "trailing_observation_count": len(pending_cycle),
+            "trailing_observation_count": trailing_observation_count,
+            "incomplete_cycle_count": incomplete_cycle_count,
+            "incomplete_observation_count": incomplete_observation_count,
+            "in_progress_cycle_count": in_progress_cycle_count,
+            "in_progress_observation_count": in_progress_observation_count,
+            "trailing_cycle_classification": trailing_cycle_classification,
             "observer_instance_count": len(instance_ids),
+            "process_run_count": len(observation_run_ids),
             "transport_status_counts": dict(sorted(transport_status_counts.items())),
             "attempt_count_counts": {
                 str(key): value for key, value in sorted(attempt_count_counts.items())
@@ -315,6 +415,9 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
         "cycles": {
             "endpoint_sequence_mismatch_count": endpoint_sequence_mismatch_count,
             "endpoint_sequence_valid": endpoint_sequence_mismatch_count == 0,
+            "cycle_sequence_mismatch_count": cycle_sequence_mismatch_count,
+            "cycle_sequence_valid": cycle_sequence_mismatch_count == 0,
+            "process_run_transition_count": process_run_transition_count,
             "self_health_counts": dict(sorted(self_health_counts.items())),
             "outcome_counts": dict(sorted(cycle_outcome_counts.items())),
             "mixed_transport_status_count": mixed_transport_status_cycle_count,
@@ -358,11 +461,14 @@ def build_state_audit(settings: RuntimeSettings) -> dict[str, object]:
             "transport_failure_count": heartbeat.transport_failure_count,
             "process_id_present": heartbeat.process_id_present,
             "observer_instance_matches_observations": heartbeat_instance_matches,
+            "run_matches_last_complete_cycle": (
+                heartbeat.run_id == last_cycle.run_id if last_cycle else None
+            ),
             "matches_last_complete_cycle": heartbeat_matches_last_cycle,
         },
+        "lifecycle": lifecycle_audit,
         "evidence_gaps": [
             "heartbeat_transition_history_not_persisted",
-            "process_identity_history_not_persisted",
         ],
     }
 
@@ -476,6 +582,9 @@ def _parse_observation(raw_line: str, *, line_number: int) -> _AuditObservation:
         )
     observation_id = value["observation_id"]
     observer_instance_id = value["observer_instance_id"]
+    run_id = value["run_id"]
+    cycle_id = value["cycle_id"]
+    cycle_sequence = value["cycle_sequence"]
     endpoint_key = value["endpoint_key"]
     transport_status = value["transport_status"]
     attempt_count = value["attempt_count"]
@@ -486,6 +595,22 @@ def _parse_observation(raw_line: str, *, line_number: int) -> _AuditObservation:
     if not isinstance(observer_instance_id, str) or not observer_instance_id:
         raise StateAuditError(
             f"observation line {line_number} has an invalid observer instance"
+        )
+    if not isinstance(run_id, str) or not run_id:
+        raise StateAuditError(
+            f"observation line {line_number} has an invalid run id"
+        )
+    if not isinstance(cycle_id, str) or not cycle_id:
+        raise StateAuditError(
+            f"observation line {line_number} has an invalid cycle id"
+        )
+    if (
+        isinstance(cycle_sequence, bool)
+        or not isinstance(cycle_sequence, int)
+        or cycle_sequence < 1
+    ):
+        raise StateAuditError(
+            f"observation line {line_number} has an invalid cycle sequence"
         )
     if not isinstance(endpoint_key, str) or not endpoint_key:
         raise StateAuditError(
@@ -539,6 +664,9 @@ def _parse_observation(raw_line: str, *, line_number: int) -> _AuditObservation:
         )
     return _AuditObservation(
         observer_instance_id=observer_instance_id,
+        run_id=run_id,
+        cycle_id=cycle_id,
+        cycle_sequence=cycle_sequence,
         endpoint_key=endpoint_key,
         poll_started_at=started_at,
         poll_finished_at=finished_at,
@@ -564,6 +692,9 @@ def _summarize_cycle(observations: list[_AuditObservation]) -> _CycleSummary:
     else:
         outcome = "failed"
     return _CycleSummary(
+        run_id=observations[0].run_id,
+        cycle_id=observations[0].cycle_id,
+        cycle_sequence=observations[0].cycle_sequence,
         started_at=started_at,
         finished_at=finished_at,
         duration_seconds=(finished_at - started_at).total_seconds(),
@@ -590,10 +721,13 @@ def _read_heartbeat(path: Path) -> _HeartbeatSummary:
     }:
         raise StateAuditError("heartbeat file has an invalid status")
     observer_instance_id = value["observer_instance_id"]
+    run_id = value["run_id"]
     cycle_id = value["cycle_id"]
     process_id = value["process_id"]
     if not isinstance(observer_instance_id, str) or not observer_instance_id:
         raise StateAuditError("heartbeat file has an invalid observer instance")
+    if not isinstance(run_id, str) or not run_id:
+        raise StateAuditError("heartbeat file has an invalid run id")
     if not isinstance(cycle_id, str) or not cycle_id:
         raise StateAuditError("heartbeat file has an invalid cycle id")
     if isinstance(process_id, bool) or not isinstance(process_id, int) or process_id < 1:
@@ -629,6 +763,8 @@ def _read_heartbeat(path: Path) -> _HeartbeatSummary:
         raise StateAuditError("heartbeat cycle finishes before it starts")
     return _HeartbeatSummary(
         observer_instance_id=observer_instance_id,
+        run_id=run_id,
+        cycle_id=cycle_id,
         status=status,
         cycle_started_at=cycle_started_at,
         cycle_finished_at=cycle_finished_at,
@@ -636,6 +772,217 @@ def _read_heartbeat(path: Path) -> _HeartbeatSummary:
         transport_failure_count=transport_failure_count,
         process_id_present=True,
     )
+
+
+def _read_lifecycle(path: Path) -> tuple[_LifecycleRecord, ...]:
+    try:
+        handle = path.open("r", encoding="utf-8")
+    except OSError as exc:
+        raise StateAuditError("lifecycle file could not be read") from exc
+    records: list[_LifecycleRecord] = []
+    event_ids: set[str] = set()
+    with handle:
+        for line_number, raw_line in enumerate(handle, start=1):
+            if not raw_line.strip():
+                raise StateAuditError(
+                    f"lifecycle line {line_number} is unexpectedly empty"
+                )
+            try:
+                value: Any = json.loads(raw_line)
+            except json.JSONDecodeError as exc:
+                raise StateAuditError(
+                    f"lifecycle line {line_number} contains invalid JSON"
+                ) from exc
+            if not isinstance(value, dict) or set(value) != LIFECYCLE_KEYS:
+                raise StateAuditError(
+                    f"lifecycle line {line_number} has an invalid schema"
+                )
+            contract_version = value["lifecycle_contract_version"]
+            if (
+                isinstance(contract_version, bool)
+                or not isinstance(contract_version, int)
+                or contract_version != LIFECYCLE_CONTRACT_VERSION
+            ):
+                raise StateAuditError(
+                    f"lifecycle line {line_number} has an unsupported contract"
+                )
+            event_id = value["event_id"]
+            observer_instance_id = value["observer_instance_id"]
+            run_id = value["run_id"]
+            event = value["event"]
+            reason = value["reason"]
+            process_id = value["process_id"]
+            if not isinstance(event_id, str) or not event_id:
+                raise StateAuditError(
+                    f"lifecycle line {line_number} has an invalid event id"
+                )
+            if event_id in event_ids:
+                raise StateAuditError("lifecycle history has a duplicate event id")
+            event_ids.add(event_id)
+            if (
+                not isinstance(observer_instance_id, str)
+                or not observer_instance_id
+            ):
+                raise StateAuditError(
+                    f"lifecycle line {line_number} has an invalid observer instance"
+                )
+            if not isinstance(run_id, str) or not run_id:
+                raise StateAuditError(
+                    f"lifecycle line {line_number} has an invalid run id"
+                )
+            if not isinstance(event, str) or event not in LIFECYCLE_EVENT_REASONS:
+                raise StateAuditError(
+                    f"lifecycle line {line_number} has an invalid event"
+                )
+            if (
+                not isinstance(reason, str)
+                or reason not in LIFECYCLE_EVENT_REASONS[event]
+            ):
+                raise StateAuditError(
+                    f"lifecycle line {line_number} has an invalid reason"
+                )
+            if (
+                isinstance(process_id, bool)
+                or not isinstance(process_id, int)
+                or process_id < 1
+            ):
+                raise StateAuditError(
+                    f"lifecycle line {line_number} has an invalid process id"
+                )
+            records.append(
+                _LifecycleRecord(
+                    event_id=event_id,
+                    observer_instance_id=observer_instance_id,
+                    run_id=run_id,
+                    process_id=process_id,
+                    event=event,
+                    reason=reason,
+                    recorded_at=_parse_datetime(
+                        value["recorded_at"],
+                        context=f"lifecycle line {line_number} timestamp",
+                    ),
+                )
+            )
+    if not records:
+        raise StateAuditError("lifecycle history is empty")
+    return tuple(records)
+
+
+def _summarize_lifecycle(
+    *,
+    lifecycle_records: tuple[_LifecycleRecord, ...],
+    observation_run_ids: set[str],
+    observation_instance_ids: set[str],
+    current_run_id: str,
+) -> dict[str, object]:
+    started_runs: set[str] = set()
+    open_runs: set[str] = set()
+    lifecycle_run_ids: set[str] = set()
+    lifecycle_instance_ids: set[str] = set()
+    process_ids_by_run: dict[str, set[int]] = {}
+    stop_reason_counts: Counter[str] = Counter()
+    process_start_count = 0
+    process_stop_count = 0
+    duplicate_start_count = 0
+    duplicate_stop_count = 0
+    orphan_stop_count = 0
+    clean_restart_count = 0
+    unclean_restart_count = 0
+    last_started_run_id: str | None = None
+    previous_recorded_at: datetime | None = None
+    timestamp_regression_count = 0
+
+    for record in lifecycle_records:
+        if (
+            previous_recorded_at is not None
+            and record.recorded_at < previous_recorded_at
+        ):
+            timestamp_regression_count += 1
+        previous_recorded_at = record.recorded_at
+        lifecycle_run_ids.add(record.run_id)
+        lifecycle_instance_ids.add(record.observer_instance_id)
+        process_ids_by_run.setdefault(record.run_id, set()).add(record.process_id)
+        if record.event == "process_started":
+            process_start_count += 1
+            if record.run_id in started_runs:
+                duplicate_start_count += 1
+                continue
+            if last_started_run_id is not None:
+                if last_started_run_id in open_runs:
+                    unclean_restart_count += 1
+                else:
+                    clean_restart_count += 1
+            started_runs.add(record.run_id)
+            open_runs.add(record.run_id)
+            last_started_run_id = record.run_id
+            continue
+
+        process_stop_count += 1
+        stop_reason_counts[record.reason] += 1
+        if record.run_id not in started_runs:
+            orphan_stop_count += 1
+        elif record.run_id not in open_runs:
+            duplicate_stop_count += 1
+        else:
+            open_runs.remove(record.run_id)
+
+    process_id_mismatch_run_count = sum(
+        len(process_ids) != 1 for process_ids in process_ids_by_run.values()
+    )
+    observation_runs_without_start = observation_run_ids - started_runs
+    lifecycle_runs_without_observations = started_runs - observation_run_ids
+    abandoned_open_runs = open_runs - {current_run_id}
+    current_run_has_start = current_run_id in started_runs
+    current_run_is_unclosed = current_run_id in open_runs
+    current_run_has_stop = (
+        current_run_has_start and not current_run_is_unclosed
+    )
+    observer_instance_matches_observations = (
+        lifecycle_instance_ids == observation_instance_ids
+    )
+    history_valid = (
+        duplicate_start_count == 0
+        and duplicate_stop_count == 0
+        and orphan_stop_count == 0
+        and process_id_mismatch_run_count == 0
+        and timestamp_regression_count == 0
+        and not observation_runs_without_start
+        and current_run_has_start
+        and observer_instance_matches_observations
+    )
+    return {
+        "contract_version": LIFECYCLE_CONTRACT_VERSION,
+        "event_count": len(lifecycle_records),
+        "process_start_count": process_start_count,
+        "process_stop_count": process_stop_count,
+        "distinct_run_count": len(started_runs),
+        "observation_run_count": len(observation_run_ids),
+        "restart_detected": process_start_count > 1,
+        "clean_restart_count": clean_restart_count,
+        "unclean_restart_count": unclean_restart_count,
+        "unclosed_run_count": len(open_runs),
+        "abandoned_unclosed_run_count": len(abandoned_open_runs),
+        "duplicate_start_count": duplicate_start_count,
+        "duplicate_stop_count": duplicate_stop_count,
+        "orphan_stop_count": orphan_stop_count,
+        "process_id_mismatch_run_count": process_id_mismatch_run_count,
+        "timestamp_regression_count": timestamp_regression_count,
+        "observation_runs_without_start_count": len(
+            observation_runs_without_start
+        ),
+        "lifecycle_runs_without_observations_count": len(
+            lifecycle_runs_without_observations
+        ),
+        "observer_instance_count": len(lifecycle_instance_ids),
+        "observer_instance_matches_observations": (
+            observer_instance_matches_observations
+        ),
+        "current_run_has_start": current_run_has_start,
+        "current_run_has_stop": current_run_has_stop,
+        "current_run_is_unclosed": current_run_is_unclosed,
+        "stop_reason_counts": dict(sorted(stop_reason_counts.items())),
+        "history_valid": history_valid,
+    }
 
 
 def _parse_datetime(value: object, *, context: str) -> datetime:

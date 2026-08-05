@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import random
 import time
+from uuid import uuid4
 
 from .audit import StateAuditError, build_state_audit
 from .client import HealthClient
@@ -79,10 +80,12 @@ def main(*, default_env_file: Path | None = None) -> int:
         print(json.dumps(audit, separators=(",", ":"), sort_keys=True))
         return 0
 
+    run_id = str(uuid4())
     try:
         client = HealthClient(
             base_url=settings.base_url,
             observer_instance_id=settings.instance_id,
+            run_id=run_id,
             timeout_seconds=settings.timeout_seconds,
             max_attempts=settings.max_attempts,
             retry_backoff_seconds=settings.retry_backoff_seconds,
@@ -91,37 +94,59 @@ def main(*, default_env_file: Path | None = None) -> int:
     except ValueError as exc:
         raise SystemExit(f"client setup error: {exc}") from exc
     store = ObserverStore(settings.state_dir)
-
-    while True:
-        cycle_started = time.monotonic()
-        observations = run_observation_cycle(
-            client=client,
-            store=store,
-            observer_instance_id=settings.instance_id,
-            endpoint_keys=settings.endpoint_keys,
-        )
-        print(
-            json.dumps(
-                {
-                    "event": "observation_cycle",
-                    "observation_count": len(observations),
-                    "transport_statuses": sorted(
-                        {item.transport_status for item in observations}
-                    ),
-                },
-                separators=(",", ":"),
-                sort_keys=True,
-            ),
-            flush=True,
-        )
-        if args.once:
-            return 0
-        time.sleep(
-            calculate_next_cycle_delay(
-                poll_interval_seconds=settings.poll_interval_seconds,
-                cycle_elapsed_seconds=time.monotonic() - cycle_started,
-                poll_jitter_seconds=settings.poll_jitter_seconds,
+    store.append_lifecycle(
+        observer_instance_id=settings.instance_id,
+        run_id=run_id,
+        event="process_started",
+        reason="observer_started",
+    )
+    exit_reason = "observer_error"
+    cycle_sequence = 0
+    try:
+        while True:
+            cycle_sequence += 1
+            cycle_started = time.monotonic()
+            observations = run_observation_cycle(
+                client=client,
+                store=store,
+                observer_instance_id=settings.instance_id,
+                run_id=run_id,
+                cycle_sequence=cycle_sequence,
+                endpoint_keys=settings.endpoint_keys,
             )
+            print(
+                json.dumps(
+                    {
+                        "event": "observation_cycle",
+                        "observation_count": len(observations),
+                        "transport_statuses": sorted(
+                            {item.transport_status for item in observations}
+                        ),
+                    },
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
+            if args.once:
+                exit_reason = "once_completed"
+                return 0
+            time.sleep(
+                calculate_next_cycle_delay(
+                    poll_interval_seconds=settings.poll_interval_seconds,
+                    cycle_elapsed_seconds=time.monotonic() - cycle_started,
+                    poll_jitter_seconds=settings.poll_jitter_seconds,
+                )
+            )
+    except KeyboardInterrupt:
+        exit_reason = "keyboard_interrupt"
+        return 130
+    finally:
+        store.append_lifecycle(
+            observer_instance_id=settings.instance_id,
+            run_id=run_id,
+            event="process_stopped",
+            reason=exit_reason,
         )
 
 

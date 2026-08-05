@@ -1,13 +1,13 @@
 {
   "authentication": "local-dotenv-bearer-to-digest-verified-facade",
   "bundle_name": "monitoring-agent",
-  "bundle_version": "0.5.0-test",
+  "bundle_version": "0.6.0-test",
   "created_date": "2026-08-05",
   "files": [
     {
       "path": ".env.example",
-      "sha256": "3b93ba5e4fcaa2bcf0ab49acd89799e4201b9eda8bc48988b8ae3f2c3abacf3f",
-      "size": 668
+      "sha256": "b4a02d09061291f25b05b8398f7f847a405553e7d38ef9f3813324ef78b19132",
+      "size": 757
     },
     {
       "path": ".gitignore",
@@ -20,34 +20,39 @@
       "size": 236
     },
     {
+      "path": "register_monitoring_agent_task.ps1",
+      "sha256": "1bdb8e02e716c97f580cb1a0101ac8bfa0c58d385f09bccd0e9527683f7a330d",
+      "size": 1990
+    },
+    {
       "path": "monitoring_agent/__init__.py",
       "sha256": "64b0423c8e49175368b401d94dc13a5b11140d1287bf78a47e92468125ac0f44",
       "size": 454
     },
     {
       "path": "monitoring_agent/__main__.py",
-      "sha256": "4dcc529bf1db897c7d58baa7c57e5e5b72957060600071df8c4a1a37739c7fd2",
-      "size": 4053
+      "sha256": "5be1e0cf03f91e158d0a2433cb219e4f8905b1c5a0550e247b59a3adfb8ceb12",
+      "size": 4950
     },
     {
       "path": "monitoring_agent/audit.py",
-      "sha256": "ab0e65cfb3833fde315708fe15c5214da8b091c87a6d5299eb807d3bab269073",
-      "size": 19438
+      "sha256": "c6fa3bd2a084d17288fd660be59c60eca81313bbe97dd2411af0a8db856ca9a6",
+      "size": 39835
     },
     {
       "path": "monitoring_agent/client.py",
-      "sha256": "43e904c778b976f3ccf50b2547fd4f092786026186a45118811ee82372bc8cce",
-      "size": 14205
+      "sha256": "816f0ec4ea6abb79679018eea1cf8786671230d6d068b491c57bdf56a2b7057e",
+      "size": 14919
     },
     {
       "path": "monitoring_agent/observer.py",
-      "sha256": "ff3642f955b5d23117ff3ab2638b0c28aa46385fc58205b9f3e0cbd79eb31831",
-      "size": 1519
+      "sha256": "bf70208f4eb2b3ab3d237c71d216e80978aa9a7af7ef7697fc5640e32fd2a0ce",
+      "size": 1704
     },
     {
       "path": "monitoring_agent/README.md",
-      "sha256": "0c61a4f19b1d126902ce9951236bb322a3fd206e1670aab15103911126ff70a9",
-      "size": 5134
+      "sha256": "4dcb5728b365b73cc8fa55568f7e65832468d04b4827a8c4a18f05010482b0c6",
+      "size": 6831
     },
     {
       "path": "monitoring_agent/settings.py",
@@ -56,8 +61,8 @@
     },
     {
       "path": "monitoring_agent/store.py",
-      "sha256": "5d032c00bea6ede5648cce1ded4324a5d4ceebce57d4f582b86359a913e7d488",
-      "size": 2806
+      "sha256": "2308a85a23682ea54e2d5003b2f26e5ee2d6a54e045a79430067745ebac7a125",
+      "size": 4861
     },
     {
       "path": "monitoring_agent/synthetic_server.py",

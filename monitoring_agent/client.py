@@ -12,7 +12,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,9 @@ class EndpointSpec:
 class Observation:
     observation_id: str
     observer_instance_id: str
+    run_id: str
+    cycle_id: str
+    cycle_sequence: int
     endpoint_key: str
     poll_started_at: str
     poll_finished_at: str
@@ -292,6 +295,7 @@ class HealthClient:
         *,
         base_url: str,
         observer_instance_id: str,
+        run_id: str,
         timeout_seconds: float = 3.0,
         max_attempts: int = 3,
         retry_backoff_seconds: float = 0.5,
@@ -300,6 +304,8 @@ class HealthClient:
     ) -> None:
         if not observer_instance_id.strip():
             raise ValueError("observer_instance_id is required")
+        if not run_id.strip():
+            raise ValueError("run_id is required")
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
@@ -317,6 +323,7 @@ class HealthClient:
         ):
             raise ValueError("bearer credential has an invalid format")
         self._observer_instance_id = observer_instance_id.strip()
+        self._run_id = run_id.strip()
         self._timeout_seconds = float(timeout_seconds)
         self._max_attempts = max_attempts
         self._retry_backoff_seconds = float(retry_backoff_seconds)
@@ -324,7 +331,21 @@ class HealthClient:
         self._sleep_fn = sleep_fn
         self._opener = build_opener(ProxyHandler({}))
 
-    def poll(self, endpoint_key: str) -> Observation:
+    def poll(
+        self,
+        endpoint_key: str,
+        *,
+        cycle_id: str,
+        cycle_sequence: int,
+    ) -> Observation:
+        if not cycle_id.strip():
+            raise ValueError("cycle_id is required")
+        if (
+            isinstance(cycle_sequence, bool)
+            or not isinstance(cycle_sequence, int)
+            or cycle_sequence < 1
+        ):
+            raise ValueError("cycle_sequence must be a positive integer")
         try:
             spec = APPROVED_ENDPOINTS[endpoint_key]
         except KeyError as exc:
@@ -404,6 +425,9 @@ class HealthClient:
         return Observation(
             observation_id=str(uuid4()),
             observer_instance_id=self._observer_instance_id,
+            run_id=self._run_id,
+            cycle_id=cycle_id.strip(),
+            cycle_sequence=cycle_sequence,
             endpoint_key=spec.key,
             poll_started_at=_format_datetime(started_at),
             poll_finished_at=_format_datetime(finished_at),

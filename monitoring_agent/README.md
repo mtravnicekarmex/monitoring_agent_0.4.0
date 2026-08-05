@@ -10,6 +10,8 @@ and does not replace existing scheduler alerts.
 The remote project contains:
 
 - `run_monitoring_agent.py`, the only operator entry point;
+- `register_monitoring_agent_task.ps1`, a separately gated, idempotent Windows
+  Scheduled Task registration helper with `-WhatIf` support;
 - the `monitoring_agent/` standard-library package;
 - `.env.example`, the complete non-secret configuration template;
 - `.gitignore`, which excludes the real `.env`, PyCharm state, Python caches,
@@ -32,7 +34,9 @@ startup registration.
 3. Copy `.env.example` to `.env`.
 4. Edit `.env` locally and replace the private base URL and bearer placeholder.
 5. Keep `MONITORING_AGENT_MODE=test`.
-6. Use a state directory outside the extracted code directory.
+6. Use a new empty state directory outside the extracted code directory.
+   Observation contract 2 and lifecycle history must not be appended to a
+   state directory created by an older bundle.
 
 Validate without network access or state writes:
 
@@ -64,16 +68,22 @@ Audit existing agent-owned state without network access or state writes:
 py -3.14 run_monitoring_agent.py --audit-state
 ```
 
-Audit contract version 2 prints only versioned aggregate counts, retry
+Audit contract version 3 prints only versioned aggregate counts, retry
 invariants, inferred cycle transitions, serialized timing checks, the latest
 heartbeat status, and sanitized diagnostics for the longest cycle and the
 largest interval. It distinguishes a long-running cycle from an unexplained
-between-cycle or wall-clock discontinuity without exposing raw timestamps.
+between-cycle or wall-clock discontinuity. It also reports aggregate process
+starts, clean and unclean restart transitions, abandoned runs, incomplete
+cycles, and lifecycle consistency without exposing raw timestamps or IDs.
 It never prints the `.env`, state path, bearer, observer instance, process ID,
 cycle/observation IDs, timestamps, endpoint payloads, or raw JSONL records.
-Because the current heartbeat file is an atomic latest-state snapshot, the
-audit explicitly reports that heartbeat-transition and process-identity
-history are not persisted rather than claiming those proofs.
+Each process creates a new random `run_id`. Observation contract 2 records the
+run, cycle identity, and per-run cycle sequence. The append-only local
+`observer_lifecycle.jsonl` records process starts and controlled stops, while
+the atomic heartbeat remains the latest-state snapshot. The audit never
+renders the recorded run ID or PID. Historical heartbeat transitions remain
+an explicit gap; process-run history is available only for 0.6 state created
+after this contract was installed.
 
 The PyCharm run configuration uses `run_monitoring_agent.py` as the script,
 the extracted bundle root as the working directory, and either `--once` or no
@@ -98,6 +108,26 @@ The client calls only the compiled-in GET allowlist. It has no manual-job,
 database, shell, process-control, application-write, model, email, or external
 delivery capability.
 
+## Scheduled Task review gate
+
+The bundle contains a registration helper, but the task is not registered by
+extracting or running the observer. Preview its validated paths and intended
+mutation without registering anything:
+
+```powershell
+.\register_monitoring_agent_task.ps1 -WhatIf
+```
+
+Actual registration remains a separate explicit approval. The reviewed
+default uses the bundle's `.venv\Scripts\python.exe`, an explicit working
+directory, the `SYSTEM` service identity, an `AtStartup` trigger,
+`StartWhenAvailable`, one-minute failure restarts, and `IgnoreNew` duplicate
+handling. No bearer, URL, or `.env` value appears in the task command line.
+Before approval, verify that `SYSTEM` can read the ACL-restricted `.env`, write
+the configured state directory, and execute the project and virtual
+environment. Rollback is removal of the named `MonitoringAgentTest` task; it
+does not delete code, `.env`, or state.
+
 ## Synthetic scenarios
 
 The optional loopback-only synthetic server supports:
@@ -117,9 +147,9 @@ Build the reviewed explicit-allowlist ZIP without staging unrelated files:
 ```powershell
 .\.venv-production\Scripts\python.exe `
     scripts\build_monitoring_agent_bundle.py `
-    --version 0.5.1-test `
+    --version 0.6.0-test `
     --created-date 2026-08-05 `
-    --output artifacts\monitoring_agent\monitoring-agent-0.5.1-test.zip
+    --output artifacts\monitoring_agent\monitoring-agent-0.6.0-test.zip
 ```
 
 The builder uses deterministic ZIP metadata. It includes `.env.example` but
@@ -136,8 +166,6 @@ remote project does not include the test suite.
 .\.venv\Scripts\python.exe -m pytest tests\test_monitoring_agent.py -q
 ```
 
-Automatic Windows startup remains a later gate. After foreground behavior,
-failure isolation, recovery, retention, and restart/resume tests pass, the
-same `run_monitoring_agent.py` entry point can be registered through a
-separately reviewed Windows Scheduled Task with an explicit interpreter,
-working directory, operating identity, restart policy, and rollback path.
+Automatic Windows startup remains unregistered until separately approved.
+Use the same `run_monitoring_agent.py` entry point for foreground validation,
+the `-WhatIf` preview, and any later reviewed Scheduled Task registration.
