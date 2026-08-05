@@ -6,6 +6,7 @@ from pathlib import Path
 import random
 import time
 
+from .audit import StateAuditError, build_state_audit
 from .client import HealthClient
 from .observer import run_observation_cycle
 from .settings import RuntimeSettings
@@ -35,11 +36,17 @@ def _build_parser(*, default_env_file: Path | None = None) -> argparse.ArgumentP
         required=default_env_file is None,
         help="ACL-restricted local .env file; defaults beside the runner script.",
     )
-    parser.add_argument("--once", action="store_true")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true")
+    mode.add_argument(
         "--check-config",
         action="store_true",
         help="Validate configuration and exit without network or state writes.",
+    )
+    mode.add_argument(
+        "--audit-state",
+        action="store_true",
+        help="Print a sanitized read-only aggregate of agent-owned state.",
     )
     return parser
 
@@ -62,6 +69,14 @@ def main(*, default_env_file: Path | None = None) -> int:
                 sort_keys=True,
             )
         )
+        return 0
+
+    if args.audit_state:
+        try:
+            audit = build_state_audit(settings)
+        except StateAuditError as exc:
+            raise SystemExit(f"state audit error: {exc}") from exc
+        print(json.dumps(audit, separators=(",", ":"), sort_keys=True))
         return 0
 
     try:

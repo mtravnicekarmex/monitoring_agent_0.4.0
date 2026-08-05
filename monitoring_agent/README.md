@@ -58,6 +58,20 @@ Start continuous foreground polling for interactive testing:
 py -3.14 run_monitoring_agent.py
 ```
 
+Audit existing agent-owned state without network access or state writes:
+
+```powershell
+py -3.14 run_monitoring_agent.py --audit-state
+```
+
+The audit prints only versioned aggregate counts, retry invariants, inferred
+cycle transitions, serialized timing checks, and the latest heartbeat status.
+It never prints the `.env`, state path, bearer, observer instance, process ID,
+cycle/observation IDs, timestamps, endpoint payloads, or raw JSONL records.
+Because the current heartbeat file is an atomic latest-state snapshot, the
+audit explicitly reports that heartbeat-transition and process-identity
+history are not persisted rather than claiming those proofs.
+
 The PyCharm run configuration uses `run_monitoring_agent.py` as the script,
 the extracted bundle root as the working directory, and either `--once` or no
 parameters. Do not copy `.env` values into the PyCharm run configuration.
@@ -100,9 +114,9 @@ Build the reviewed explicit-allowlist ZIP without staging unrelated files:
 ```powershell
 .\.venv-production\Scripts\python.exe `
     scripts\build_monitoring_agent_bundle.py `
-    --version 0.4.1-test `
+    --version 0.5.0-test `
     --created-date 2026-08-05 `
-    --output artifacts\monitoring_agent\monitoring-agent-0.4.1-test.zip
+    --output artifacts\monitoring_agent\monitoring-agent-0.5.0-test.zip
 ```
 
 The builder uses deterministic ZIP metadata. It includes `.env.example` but
@@ -110,10 +124,13 @@ rejects any design that would include the real `.env`, state, logs,
 credentials from an operating station, PyCharm workspace state, or repository
 metadata.
 
-## Verification
+## Source-repository verification
+
+Run this before packaging from the full source repository. The standalone
+remote project does not include the test suite.
 
 ```powershell
-.\.venv\Scripts\pytest.exe tests\test_monitoring_agent.py -q
+.\.venv\Scripts\python.exe -m pytest tests\test_monitoring_agent.py -q
 ```
 
 Automatic Windows startup remains a later gate. After foreground behavior,
