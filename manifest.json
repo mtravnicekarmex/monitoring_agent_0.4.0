@@ -1,0 +1,65 @@
+{
+  "authentication": "local-dotenv-bearer-to-digest-verified-facade",
+  "bundle_name": "monitoring-agent",
+  "bundle_version": "0.4.0-test",
+  "created_date": "2026-08-04",
+  "files": [
+    {
+      "path": ".env.example",
+      "sha256": "3b93ba5e4fcaa2bcf0ab49acd89799e4201b9eda8bc48988b8ae3f2c3abacf3f",
+      "size": 668
+    },
+    {
+      "path": ".gitignore",
+      "sha256": "8f3014f24301c358a02b8a61611a7ff585deeaf1fc65e104a927bf4ef49b73a9",
+      "size": 88
+    },
+    {
+      "path": "run_monitoring_agent.py",
+      "sha256": "a705d1861a06b37ed3c759c3332dc270a37bfd712d132a467daa518393092d6d",
+      "size": 236
+    },
+    {
+      "path": "monitoring_agent/__init__.py",
+      "sha256": "71e1e800613abadcb50d645f977fcc5b3668156edff0a9938cc6e46b888b2cb5",
+      "size": 352
+    },
+    {
+      "path": "monitoring_agent/__main__.py",
+      "sha256": "37926bf7c57598449bbfacf4cb0fc54822bf3f5797a00299a97feeb856d55a16",
+      "size": 3513
+    },
+    {
+      "path": "monitoring_agent/client.py",
+      "sha256": "43e904c778b976f3ccf50b2547fd4f092786026186a45118811ee82372bc8cce",
+      "size": 14205
+    },
+    {
+      "path": "monitoring_agent/observer.py",
+      "sha256": "ff3642f955b5d23117ff3ab2638b0c28aa46385fc58205b9f3e0cbd79eb31831",
+      "size": 1519
+    },
+    {
+      "path": "monitoring_agent/README.md",
+      "sha256": "50e54b71a8129d2fd9afb5cbc1fd11beef1fd0b2b1d2802c854abfa3c5e11b35",
+      "size": 4302
+    },
+    {
+      "path": "monitoring_agent/settings.py",
+      "sha256": "a8bc1d5a97c611b70f4008982cf9e81f7c1c2d9804ff9ab87fa11028152c5bdd",
+      "size": 7686
+    },
+    {
+      "path": "monitoring_agent/store.py",
+      "sha256": "5d032c00bea6ede5648cce1ded4324a5d4ceebce57d4f582b86359a913e7d488",
+      "size": 2806
+    },
+    {
+      "path": "monitoring_agent/synthetic_server.py",
+      "sha256": "823aab5bcfd2abfdf5c2e7984cce3c4e5231b0546a21d1a38c2a7bec623b1b6e",
+      "size": 5212
+    }
+  ],
+  "mode": "test",
+  "python": ">=3.14"
+}
